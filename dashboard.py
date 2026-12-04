@@ -4,6 +4,9 @@ from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv()
 
 
 # CONFIGURATION
@@ -48,12 +51,18 @@ def setup_database():
                 ADD COLUMN status TEXT DEFAULT 'Review Required'
             """)
 
+        if "facebook_post_id" not in columns:
+            db.execute("""
+                ALTER TABLE posts
+                ADD COLUMN facebook_post_id TEXT
+            """)
+
 
 def get_posts():
     with get_connection() as db:
         return db.execute("""
             SELECT id, category, content, created_at, slot,
-                   post_date, run_type, status
+                   post_date, run_type, status, facebook_post_id
             FROM posts
             ORDER BY id DESC
         """).fetchall()
@@ -80,6 +89,14 @@ def update_status(post_id, new_status):
         db.execute(
             "UPDATE posts SET status = ? WHERE id = ?",
             (new_status, post_id)
+        )
+
+
+def update_facebook_post_id(post_id, facebook_post_id):
+    with get_connection() as db:
+        db.execute(
+            "UPDATE posts SET facebook_post_id = ? WHERE id = ?",
+            (facebook_post_id, post_id)
         )
 
 
@@ -249,6 +266,7 @@ for post in filtered_posts:
     post_date = post[5] or ""
     run_type = post[6] or "legacy"
     current_status = post[7] or "Review Required"
+    facebook_post_id = post[8] if len(post) > 8 else None
 
     with st.container(border=True):
 
@@ -260,6 +278,9 @@ for post in filtered_posts:
         )
 
         st.markdown(f"**Publication Status:** {current_status}")
+
+        if facebook_post_id:
+            st.caption(f"Facebook Post ID: {facebook_post_id}")
 
         edited_content = st.text_area(
             "Edit Post Content",
@@ -276,7 +297,7 @@ for post in filtered_posts:
             key=f"status_{post_id}"
         )
 
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
 
         with col1:
             if st.button("💾 Save Changes", key=f"save_{post_id}"):
@@ -295,6 +316,52 @@ for post in filtered_posts:
                 delete_post(post_id)
                 st.success("Post deleted!")
                 st.rerun()
+
+        with col4:
+            if st.button("📣 Publish to Facebook", key=f"publish_{post_id}"):
+                try:
+                    from facebook_poster import (
+                        FacebookPostError,
+                        get_facebook_config,
+                        publish_post,
+                    )
+
+                    fb_config = get_facebook_config()
+                except ImportError:
+                    st.error(
+                        "facebook_poster.py nahi mila. "
+                        "Project folder check karein."
+                    )
+                    published_id = None
+                    fb_config = None
+
+                if fb_config is None:
+                    pass
+                elif not fb_config["page_id"] or not fb_config["access_token"]:
+                    st.error(
+                        "Facebook Page ID ya Page Access Token .env mein "
+                        "set nahi hai. Pehle .env mein FACEBOOK_PAGE_ID aur "
+                        "FACEBOOK_PAGE_ACCESS_TOKEN set karein."
+                    )
+                else:
+                    try:
+                        published_id = publish_post(
+                            edited_content,
+                            fb_config["page_id"],
+                            fb_config["access_token"],
+                            fb_config["api_version"],
+                        )
+                    except (FacebookPostError, ValueError) as error:
+                        update_status(post_id, "Failed")
+                        st.error(f"Facebook publish failed: {error}")
+                    else:
+                        update_facebook_post_id(post_id, published_id)
+                        update_status(post_id, "Published")
+                        st.success(
+                            f"Facebook par publish ho gaya! "
+                            f"Post ID: {published_id}"
+                        )
+                        st.rerun()
 
         st.code(edited_content, language=None)
 

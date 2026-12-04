@@ -58,7 +58,9 @@ def setup_database():
         new_columns = {
             "slot": "TEXT DEFAULT 'unknown'",
             "post_date": "TEXT",
-            "run_type": "TEXT DEFAULT 'legacy'"
+            "run_type": "TEXT DEFAULT 'legacy'",
+            "status": "TEXT DEFAULT 'Review Required'",
+            "facebook_post_id": "TEXT"
         }
 
         for column, definition in new_columns.items():
@@ -81,7 +83,7 @@ def save_post(category, content, slot, run_type):
     created_at = now.strftime("%Y-%m-%d %H:%M:%S")
 
     with sqlite3.connect(DATABASE) as db:
-        db.execute("""
+        cursor = db.execute("""
             INSERT INTO posts
             (category, content, created_at, slot, post_date, run_type)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -93,6 +95,7 @@ def save_post(category, content, slot, run_type):
             post_date,
             run_type
         ))
+        return cursor.lastrowid
 
 
 def already_generated_today(slot):
@@ -296,84 +299,63 @@ Return only the complete post.
                 raise
 
 
-# def generate_content(category, news_items=None):
+# FACEBOOK AUTO-POST
 
-#     if category == "News Update":
-#         if not news_items:
-#             print("Fresh news nahi mili. News post skip kar di gayi.")
-#             return None
+def update_post_facebook_status(post_id, status, facebook_post_id=None):
+    with sqlite3.connect(DATABASE) as db:
+        db.execute("""
+            UPDATE posts
+            SET status = ?, facebook_post_id = ?
+            WHERE id = ?
+        """, (status, facebook_post_id, post_id))
 
-#         prompt = f"""
-# You are a responsible Pakistani Facebook news editor.
 
-# Create a short Roman Urdu Facebook news update.
+def maybe_auto_post(post_id, content):
+    """Publish a generated post to Facebook if auto-post is enabled.
 
-# Use ONLY the following news information:
-# {news_items}
+    Auto-post is OFF by default (FACEBOOK_AUTO_POST=false). When it is
+    on but the Page ID or token is missing, or publishing fails, the
+    post is marked Failed and the error is logged -- the scheduler
+    keeps running and is never crashed by a Facebook failure.
+    """
+    try:
+        from facebook_poster import (
+            FacebookPostError,
+            get_facebook_config,
+            publish_post,
+        )
+    except ImportError as error:
+        print("Facebook auto-post unavailable:", error)
+        return
 
-# Rules:
-# - Do not invent facts, dates, figures or events.
-# - Do not exaggerate headlines.
-# - Clearly mention the news source.
-# - Include the original article link.
-# - If information is uncertain, say so.
-# - Write a clear headline and short summary.
-# - Add a suitable question for engagement.
-# - Add 3 to 5 relevant hashtags.
+    config = get_facebook_config()
 
-# Return only the Facebook post.
-# """
+    if not config["auto_post"]:
+        return
 
-#     else:
-#         prompt = f"""
-# You are an expert Pakistani Facebook content creator.
+    if not config["page_id"] or not config["access_token"]:
+        print(
+            "Facebook auto-post is on but FACEBOOK_PAGE_ID or "
+            "FACEBOOK_PAGE_ACCESS_TOKEN is missing in .env. "
+            "Post was saved but not published."
+        )
+        update_post_facebook_status(post_id, "Failed")
+        return
 
-# Create one original Facebook post.
+    try:
+        facebook_post_id = publish_post(
+            content,
+            config["page_id"],
+            config["access_token"],
+            config["api_version"],
+        )
+    except (FacebookPostError, ValueError) as error:
+        print("Facebook auto-post failed:", error)
+        update_post_facebook_status(post_id, "Failed")
+        return
 
-# Category: {category}
-# Audience: Pakistani men and women.
-# Language: Natural Roman Urdu.
-
-# Requirements:
-# - Attractive opening hook.
-# - Engaging and meaningful caption.
-# - Natural emoji usage.
-# - Suitable call to action.
-# - 5 relevant hashtags.
-# - Family-friendly content.
-# - Original writing, not copied poetry or captions.
-
-# Special instructions:
-# Love: Romantic and emotional content.
-# Love Shayari: Original Urdu poetry in Roman Urdu.
-# Couples Goals: Trust, respect and healthy relationships.
-# Comedy: Relatable Pakistani daily-life humour.
-
-# Return only the complete post.
-# """
-
-#     for attempt in range(1, 4):
-#         try:
-#             response = client.models.generate_content(
-#                 model=MODEL,
-#                 contents=prompt,
-#                 config=types.GenerateContentConfig(
-#                     temperature=0.8
-#                 )
-#             )
-
-#             if not response.text:
-#                 raise ValueError("Empty response from Gemini.")
-
-#             return response.text.strip()
-
-#         except Exception as error:
-#             print(f"Attempt {attempt}/3 failed:", error)
-
-#             if attempt < 3:
-#                 time.sleep(attempt * 5)
-#             else:
-#                 raise
+    update_post_facebook_status(post_id, "Published", facebook_post_id)
+    print("Facebook post published. Post ID:", facebook_post_id)
 
 
 # CREATE AND SAVE POST
@@ -412,13 +394,15 @@ def create_daily_post(slot, run_type="scheduled"):
             print("=" * 50)
             return
 
-        save_post(category, content, slot, run_type)
+        post_id = save_post(category, content, slot, run_type)
 
         print("\nGENERATED FACEBOOK POST:\n")
         print(content)
 
         print("\nPost database mein successfully save ho gayi.")
         print("Run type:", run_type)
+
+        maybe_auto_post(post_id, content)
 
     except Exception as error:
         print("Post generation failed:", error)
