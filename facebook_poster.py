@@ -5,7 +5,7 @@ read from environment variables (see .env.example):
 
     FACEBOOK_PAGE_ID
     FACEBOOK_PAGE_ACCESS_TOKEN
-    FACEBOOK_API_VERSION        (optional, defaults to "v21.0")
+    FACEBOOK_API_VERSION        (optional, defaults to "v27.0")
     FACEBOOK_AUTO_POST          (optional, "true" to enable auto-post)
 
 Usage:
@@ -23,7 +23,7 @@ class FacebookPostError(Exception):
     """Raised when publishing to Facebook fails."""
 
 
-DEFAULT_API_VERSION = "v21.0"
+DEFAULT_API_VERSION = "v27.0"
 
 
 def get_facebook_config():
@@ -50,7 +50,7 @@ def publish_post(message, page_id, access_token, api_version=DEFAULT_API_VERSION
         message: The post text to publish.
         page_id: The Facebook Page ID.
         access_token: A Page Access Token with permission to publish.
-        api_version: Facebook Graph API version, e.g. "v21.0".
+        api_version: Facebook Graph API version, e.g. "v27.0".
 
     Returns:
         The Facebook post ID (str) on success.
